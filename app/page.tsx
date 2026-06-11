@@ -11,24 +11,30 @@ const THEMES = [
   { id: "horror",    label: "🕷️ Horror",    color: "#ef4444", bg: "#fee2e2", selected: "#dc2626" },
 ];
 
-const STARS = Array.from({ length: 120 }, (_, i) => ({
-  id: i,
-  x: Math.random() * 100,
-  y: Math.random() * 100,
-  size: Math.random() * 2.5 + 0.5,
-  duration: Math.random() * 4 + 2,
-  delay: Math.random() * 5,
-}));
+function makeStars() {
+  return Array.from({ length: 120 }, (_, i) => ({
+    id: i,
+    x: Math.random() * 100,
+    y: Math.random() * 100,
+    size: Math.random() * 2.5 + 0.5,
+    duration: Math.random() * 4 + 2,
+    delay: Math.random() * 5,
+  }));
+}
 
-const SPARKLES = Array.from({ length: 18 }, (_, i) => ({
-  id: i,
-  x: Math.random() * 100,
-  y: Math.random() * 100,
-  size: Math.random() * 0.8 + 0.6,
-  duration: Math.random() * 5 + 4,
-  delay: Math.random() * 6,
-  symbol: ["✦", "✧", "⋆", "✨", "⭐", "💫"][Math.floor(Math.random() * 6)],
-}));
+function makeSparkles() {
+  return Array.from({ length: 18 }, (_, i) => ({
+    id: i,
+    x: Math.random() * 100,
+    y: Math.random() * 100,
+    size: Math.random() * 0.8 + 0.6,
+    duration: Math.random() * 5 + 4,
+    delay: Math.random() * 6,
+    symbol: ["✦", "✧", "⋆", "✨", "⭐", "💫"][Math.floor(Math.random() * 6)],
+  }));
+}
+
+type SceneImage = { url: string; caption: string };
 
 export default function Home() {
   const [childName, setChildName] = useState("");
@@ -40,8 +46,20 @@ export default function Home() {
   const [story, setStory] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState("");
+  const [sceneImages, setSceneImages] = useState<SceneImage[]>([]);
+  const [imagesLoading, setImagesLoading] = useState(false);
+  const [animatedAvatar, setAnimatedAvatar] = useState<string | null>(null);
+  const [avatarLoading, setAvatarLoading] = useState(false);
+  const [stars, setStars] = useState<ReturnType<typeof makeStars>>([]);
+  const [sparkles, setSparkles] = useState<ReturnType<typeof makeSparkles>>([]);
+
+  useEffect(() => {
+    setStars(makeStars());
+    setSparkles(makeSparkles());
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const storyRef = useRef<HTMLDivElement>(null);
+  const imagesRef = useRef<HTMLDivElement>(null);
 
   const handleImageUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -62,7 +80,11 @@ export default function Home() {
     }
     setError("");
     setStory("");
+    setSceneImages([]);
+    setAnimatedAvatar(null);
     setIsGenerating(true);
+
+    let completedStory = "";
 
     try {
       const res = await fetch("/api/generate-story", {
@@ -84,7 +106,6 @@ export default function Home() {
 
       const reader = res.body!.getReader();
       const decoder = new TextDecoder();
-      let accumulated = "";
 
       while (true) {
         const { value, done } = await reader.read();
@@ -98,8 +119,8 @@ export default function Home() {
             try {
               const parsed = JSON.parse(data);
               if (parsed.text) {
-                accumulated += parsed.text;
-                setStory(accumulated);
+                completedStory += parsed.text;
+                setStory(completedStory);
               }
             } catch {
               // skip malformed chunks
@@ -109,8 +130,55 @@ export default function Home() {
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
+      return;
     } finally {
       setIsGenerating(false);
+    }
+
+    // Story is done — kick off scene images + avatar animation in parallel
+    if (completedStory) {
+      setImagesLoading(true);
+      if (imageBase64) setAvatarLoading(true);
+
+      const [, avatarRes] = await Promise.allSettled([
+        // Scene images
+        fetch("/api/generate-images", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            story: completedStory,
+            theme: selectedTheme,
+            childName: childName.trim(),
+          }),
+        }).then(async (r) => {
+          if (r.ok) {
+            const { images } = await r.json() as { images: SceneImage[] };
+            setSceneImages(images ?? []);
+          }
+          setImagesLoading(false);
+        }).catch(() => setImagesLoading(false)),
+
+        // Animated avatar (only if photo was uploaded)
+        imageBase64
+          ? fetch("/api/animate-avatar", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                imageBase64,
+                theme: selectedTheme,
+                childName: childName.trim(),
+              }),
+            }).then(async (r) => {
+              if (r.ok) {
+                const { url } = await r.json() as { url: string };
+                if (url) setAnimatedAvatar(url);
+              }
+              setAvatarLoading(false);
+            }).catch(() => setAvatarLoading(false))
+          : Promise.resolve(),
+      ]);
+
+      void avatarRes; // allSettled result unused — state already set above
     }
   }, [childName, childAge, selectedTheme, storyPrompt, imageBase64]);
 
@@ -120,12 +188,26 @@ export default function Home() {
     }
   }, [story]);
 
+  useEffect(() => {
+    if (sceneImages.length > 0 && imagesRef.current) {
+      imagesRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [sceneImages]);
+
   const themeObj = THEMES.find((t) => t.id === selectedTheme);
+
+  const imgClass =
+    selectedTheme === "adventure" ? "scene-img img-adventure"
+    : selectedTheme === "fantasy"   ? "scene-img img-fantasy"
+    : selectedTheme === "comedy"    ? "scene-img img-comedy"
+    : selectedTheme === "sci-fi"    ? "scene-img img-scifi"
+    : selectedTheme === "horror"    ? "scene-img img-horror"
+    : "scene-img";
 
   return (
     <main className="night-sky min-h-screen" style={{ fontFamily: "var(--font-lato), sans-serif" }}>
       {/* Stars */}
-      {STARS.map((s) => (
+      {stars.map((s) => (
         <div
           key={s.id}
           className="star"
@@ -141,7 +223,7 @@ export default function Home() {
       ))}
 
       {/* Sparkles */}
-      {SPARKLES.map((sp) => (
+      {sparkles.map((sp) => (
         <div
           key={sp.id}
           className="sparkle"
@@ -188,8 +270,8 @@ export default function Home() {
           {/* Date header */}
           <div className="mb-8 text-right pr-2">
             <span
-              className="text-sm italic"
-              style={{ color: "#8b7355", fontFamily: "var(--font-playfair), Georgia, serif" }}
+              className="text-base italic font-semibold"
+              style={{ color: "#b8860b", fontFamily: "var(--font-playfair), Georgia, serif" }}
             >
               {new Date().toLocaleDateString("en-US", {
                 weekday: "long", year: "numeric", month: "long", day: "numeric",
@@ -198,11 +280,11 @@ export default function Home() {
           </div>
 
           <h2
-            className="text-2xl font-bold mb-8"
+            className="text-3xl font-bold mb-8"
             style={{
               fontFamily: "var(--font-playfair), Georgia, serif",
-              color: "#3d2b1f",
-              borderBottom: "1px solid rgba(150,120,80,0.3)",
+              color: "#b8860b",
+              borderBottom: "2px solid rgba(184,134,11,0.4)",
               paddingBottom: "8px",
             }}
           >
@@ -211,7 +293,7 @@ export default function Home() {
 
           {/* Child name */}
           <div className="mb-5">
-            <label className="block text-xs font-bold uppercase tracking-widest mb-2" style={{ color: "#7c5c3e" }}>
+            <label className="block text-sm font-bold uppercase tracking-widest mb-2" style={{ color: "#b8860b" }}>
               Child&apos;s Name *
             </label>
             <input
@@ -219,13 +301,13 @@ export default function Home() {
               value={childName}
               onChange={(e) => setChildName(e.target.value)}
               placeholder="e.g. Emma, Noah, Lily…"
-              className="magic-input w-full px-4 py-2.5 text-sm"
+              className="magic-input w-full px-4 py-2.5 text-base"
             />
           </div>
 
           {/* Child age */}
           <div className="mb-5">
-            <label className="block text-xs font-bold uppercase tracking-widest mb-2" style={{ color: "#7c5c3e" }}>
+            <label className="block text-sm font-bold uppercase tracking-widest mb-2" style={{ color: "#b8860b" }}>
               Child&apos;s Age
             </label>
             <input
@@ -235,13 +317,13 @@ export default function Home() {
               placeholder="e.g. 5"
               min={1}
               max={18}
-              className="magic-input w-32 px-4 py-2.5 text-sm"
+              className="magic-input w-32 px-4 py-2.5 text-base"
             />
           </div>
 
           {/* Theme selection */}
           <div className="mb-5">
-            <label className="block text-xs font-bold uppercase tracking-widest mb-3" style={{ color: "#7c5c3e" }}>
+            <label className="block text-sm font-bold uppercase tracking-widest mb-3" style={{ color: "#b8860b" }}>
               Story Theme *
             </label>
             <div className="flex flex-wrap gap-2">
@@ -264,9 +346,9 @@ export default function Home() {
 
           {/* Image upload */}
           <div className="mb-5">
-            <label className="block text-xs font-bold uppercase tracking-widest mb-2" style={{ color: "#7c5c3e" }}>
+            <label className="block text-sm font-bold uppercase tracking-widest mb-2" style={{ color: "#b8860b" }}>
               Child&apos;s Photo{" "}
-              <span className="normal-case font-normal text-xs" style={{ color: "#a08060" }}>
+              <span className="normal-case font-normal text-sm" style={{ color: "#b8860b" }}>
                 (optional — appears in your story ✨)
               </span>
             </label>
@@ -316,7 +398,7 @@ export default function Home() {
 
           {/* Story prompt */}
           <div className="mb-7">
-            <label className="block text-xs font-bold uppercase tracking-widest mb-2" style={{ color: "#7c5c3e" }}>
+            <label className="block text-sm font-bold uppercase tracking-widest mb-2" style={{ color: "#b8860b" }}>
               What happened today? *
             </label>
             <textarea
@@ -324,10 +406,10 @@ export default function Home() {
               onChange={(e) => setStoryPrompt(e.target.value)}
               placeholder={`Tell me about ${childName || "your child"}'s day… What did they do? Who did they meet? What made them laugh or feel brave? Every little detail makes the magic happen! ✨`}
               rows={6}
-              className="magic-input w-full px-4 py-3 text-sm resize-none"
+              className="magic-input w-full px-4 py-3 text-base resize-none"
               style={{ lineHeight: "1.7" }}
             />
-            <div className="text-right mt-1 text-xs" style={{ color: "#b09070" }}>
+            <div className="text-right mt-1 text-sm font-medium" style={{ color: "#b8860b" }}>
               {storyPrompt.length} characters
             </div>
           </div>
@@ -377,31 +459,68 @@ export default function Home() {
                 className="flex items-center gap-3 mb-6 pb-4"
                 style={{ borderBottom: "1px solid rgba(150,120,80,0.3)" }}
               >
+                {/* Avatar: shimmer → animated illustration → fallback photo */}
                 {imagePreview && (
-                  <div
-                    className="avatar-ring rounded-full overflow-hidden flex-shrink-0"
-                    style={{ width: 52, height: 52 }}
-                  >
-                    <Image
-                      src={imagePreview}
-                      alt={childName}
-                      width={52}
-                      height={52}
-                      className="object-cover w-full h-full"
-                    />
+                  <div className="flex-shrink-0 relative" style={{ width: 72, height: 72 }}>
+                    {avatarLoading ? (
+                      <div
+                        className="scene-skeleton rounded-full"
+                        style={{ width: 72, height: 72 }}
+                      />
+                    ) : animatedAvatar ? (
+                      <div
+                        className={`rounded-full overflow-hidden avatar-ring ${
+                          selectedTheme === "adventure" ? "avatar-adventure"
+                          : selectedTheme === "fantasy"   ? "avatar-fantasy"
+                          : selectedTheme === "comedy"    ? "avatar-comedy"
+                          : selectedTheme === "sci-fi"    ? "avatar-scifi"
+                          : selectedTheme === "horror"    ? "avatar-horror"
+                          : ""
+                        }`}
+                        style={{ width: 72, height: 72 }}
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={animatedAvatar}
+                          alt={`${childName} illustrated`}
+                          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                        />
+                      </div>
+                    ) : (
+                      <div
+                        className="avatar-ring rounded-full overflow-hidden"
+                        style={{ width: 72, height: 72 }}
+                      >
+                        <Image
+                          src={imagePreview}
+                          alt={childName}
+                          width={72}
+                          height={72}
+                          className="object-cover w-full h-full"
+                        />
+                      </div>
+                    )}
+                    {animatedAvatar && (
+                      <span
+                        className="absolute -bottom-1 -right-1 text-xs px-1.5 py-0.5 rounded-full font-bold"
+                        style={{ background: "linear-gradient(135deg,#c8a9fa,#a78bfa)", color: "white", fontSize: "0.6rem" }}
+                      >
+                        ✨ AI
+                      </span>
+                    )}
                   </div>
                 )}
                 <div>
                   <h3
-                    className="text-xl font-bold"
-                    style={{ fontFamily: "var(--font-playfair), Georgia, serif", color: "#3d2b1f" }}
+                    className="text-2xl font-bold"
+                    style={{ fontFamily: "var(--font-playfair), Georgia, serif", color: "#1a0800" }}
                   >
                     {childName}&apos;s{" "}
                     <span style={{ color: themeObj?.selected || "#7c3aed" }}>
                       {themeObj?.label.split(" ").slice(1).join(" ")} Story
                     </span>
                   </h3>
-                  <p className="text-xs mt-0.5" style={{ color: "#8b7355" }}>
+                  <p className="text-sm mt-0.5 font-medium" style={{ color: "#b8860b" }}>
                     ✦ A magical tale crafted just for you ✦
                   </p>
                 </div>
@@ -409,7 +528,7 @@ export default function Home() {
 
               {/* Story text */}
               <div
-                className="story-result px-5 py-5 text-sm leading-loose"
+                className="story-result px-5 py-5 text-base leading-loose"
                 style={{ fontFamily: "Georgia, serif" }}
               >
                 {story}
@@ -420,7 +539,7 @@ export default function Home() {
                 className="mt-6 pt-4 flex items-center justify-between"
                 style={{ borderTop: "1px solid rgba(150,120,80,0.2)" }}
               >
-                <span className="text-xs italic" style={{ color: "#8b7355" }}>
+                <span className="text-sm italic font-semibold" style={{ color: "#b8860b" }}>
                   ✦ The End ✦
                 </span>
                 <button
@@ -431,6 +550,57 @@ export default function Home() {
                   📋 Copy Story
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Scene images — shimmer skeleton while loading, grid when ready */}
+        {(imagesLoading || sceneImages.length > 0) && (
+          <div ref={imagesRef} className="w-full max-w-2xl mt-8">
+            {/* Section header */}
+            <div className="text-center mb-5">
+              <h2
+                className="text-2xl font-bold"
+                style={{
+                  fontFamily: "var(--font-playfair), Georgia, serif",
+                  background: "linear-gradient(135deg, #e2c97e 0%, #c8a9fa 100%)",
+                  WebkitBackgroundClip: "text",
+                  WebkitTextFillColor: "transparent",
+                }}
+              >
+                ✨ Magical Moments ✨
+              </h2>
+              <p className="text-purple-300 text-sm mt-1">
+                {imagesLoading
+                  ? "Painting your story into life…"
+                  : "Key scenes from your story, brought to life"}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {imagesLoading
+                ? Array.from({ length: 3 }).map((_, i) => (
+                    <div key={i} className="scene-skeleton rounded-xl overflow-hidden" style={{ aspectRatio: "1 / 1" }} />
+                  ))
+                : sceneImages.map((img, i) => (
+                    <div key={i} className="scene-card" style={{ animationDelay: `${i * 0.15}s` }}>
+                      <div className="scene-img-wrapper rounded-xl overflow-hidden" style={{ aspectRatio: "1 / 1" }}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={img.url}
+                          alt={img.caption}
+                          className={imgClass}
+                          style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                        />
+                      </div>
+                      <p
+                        className="scene-caption text-xs mt-2 text-center italic px-1"
+                        style={{ color: "rgba(220,200,255,0.75)" }}
+                      >
+                        {img.caption}
+                      </p>
+                    </div>
+                  ))}
             </div>
           </div>
         )}
